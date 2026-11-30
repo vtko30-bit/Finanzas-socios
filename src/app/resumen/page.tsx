@@ -2085,10 +2085,6 @@ export default function ResumenPage() {
                 <h2 className={resumenTarjetaTitulo}>
                   Resultado operativo y caja
                 </h2>
-                <p className="border-b border-slate-200 px-4 py-2 text-xs text-slate-600">
-                  Ingresos menos egresos. De Fudo solo entra el efectivo; la tarjeta y la
-                  transferencia se toman del banco. Abajo, el efecto del crédito en la caja.
-                </p>
 
 <div className="resumen-tabla-scroll"><table className={resumenTableCls}
                   style={{ minWidth: tableMinWidth(data.monthKeys.length) }}
