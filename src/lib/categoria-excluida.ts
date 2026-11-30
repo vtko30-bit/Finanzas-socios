@@ -10,6 +10,16 @@ export function normalizeCategoriaExclusionKey(label: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+/** Guion / "Sin categoría" de planilla: no cuenta como categoría real. */
+export function esConceptoPlaceholder(texto: string | null | undefined): boolean {
+  const t = String(texto ?? "").trim();
+  if (!t) return true;
+  if (t === "-" || t === "—" || t === "–") return true;
+  if (/^sin categor[ií]a$/i.test(t)) return true;
+  if (/^pendiente de definir$/i.test(t) || /^por clasificar$/i.test(t)) return true;
+  return false;
+}
+
 /**
  * Etiqueta de categoría como en detalle Gastos/Ventas: texto de planilla si hay,
  * si no la etiqueta del catálogo enlazado.
@@ -19,10 +29,11 @@ export function categoriaMostradaDesdeRawTx(raw: {
   concept_catalog?: { label?: string | null } | null;
 }): string {
   const planilla = String(raw.concepto ?? "").trim();
-  if (planilla) return planilla;
+  if (planilla && !esConceptoPlaceholder(planilla)) return planilla;
   const cat = raw.concept_catalog;
   if (cat && typeof cat === "object" && cat.label != null) {
-    return String(cat.label).trim();
+    const label = String(cat.label).trim();
+    if (label && !esConceptoPlaceholder(label)) return label;
   }
   return "";
 }

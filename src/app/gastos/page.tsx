@@ -135,9 +135,10 @@ function exportarGastosFiltradosXlsx(
 }
 
 function esConceptoVacioOPlaceholder(texto: string) {
-  const t = (texto || "").trim().toLowerCase();
+  const t = (texto || "").trim();
   if (!t) return true;
-  if (t === "pendiente de definir" || t === "por clasificar") return true;
+  if (t === "-" || t === "—" || t === "–") return true;
+  if (/^pendiente de definir$/i.test(t) || /^por clasificar$/i.test(t)) return true;
   if (/^sin categor[ií]a$/i.test(t)) return true;
   if (esEtiquetaCarpetaBanco(texto)) return true;
   return false;

@@ -34,7 +34,10 @@ function origenMostrado(origenCuenta: string, concepto: string, source: unknown)
 
 function conceptoLimpio(concepto: string) {
   const t = (concepto || "").trim();
-  if (!t || /^sin categor[ií]a$/i.test(t) || esEtiquetaCarpetaBanco(t)) return "";
+  if (!t || esEtiquetaCarpetaBanco(t)) return "";
+  if (t === "-" || t === "—" || t === "–") return "";
+  if (/^sin categor[ií]a$/i.test(t)) return "";
+  if (/^pendiente de definir$/i.test(t) || /^por clasificar$/i.test(t)) return "";
   return t;
 }
 
