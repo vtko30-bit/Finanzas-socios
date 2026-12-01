@@ -8,6 +8,8 @@ import {
   fetchIncomeRowsPaged,
   filterExpenseRowsByExcludedFamilies,
   filterIncomeRowsByExcludedFamilies,
+  loadVentasAlineadasConModulo,
+  monthKeysInRange,
 } from "@/lib/resumen-pivot-core";
 import {
   sucursalResumenCanonica,
@@ -18,6 +20,7 @@ import type {
   NamedTotal,
   SucursalMonthPoint,
 } from "@/lib/analytics-monthly-model";
+import { todaySantiago } from "@/lib/analytics-monthly-model";
 
 export type {
   MonthlyPoint,
@@ -35,8 +38,8 @@ export {
   aggregateNamedInRange,
 } from "@/lib/analytics-monthly-model";
 
-const HISTORICO_DESDE = "2000-01-01";
-const HISTORICO_HASTA = "2099-12-31";
+/** Histórico razonable para gráficos (evita rangos 2000–2099 enormes en RG Suite). */
+const HISTORICO_DESDE = "2020-01-01";
 
 function periodoFromDate(date: unknown): string {
   const s = typeof date === "string" ? date : String(date ?? "");
@@ -70,6 +73,18 @@ function namedByYear(
   return out;
 }
 
+function emptySuc(): Record<SucursalResumenCanonico, number> {
+  return { Rg: 0, Happy: 0, Eventos: 0 };
+}
+
+function toSucursalPoints(
+  map: Map<string, Record<SucursalResumenCanonico, number>>,
+): SucursalMonthPoint[] {
+  return [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([periodo, v]) => ({ periodo, ...v }));
+}
+
 export type AnalyticsMonthlyPayload = {
   monthly: MonthlyPoint[];
   years: string[];
@@ -85,21 +100,37 @@ export async function loadAnalyticsMonthly(args: {
   sucursal?: string;
 }): Promise<AnalyticsMonthlyPayload> {
   const sucursal = (args.sucursal ?? "").trim();
-  const [excluded, incomeRes, expenseRes] = await Promise.all([
-    fetchExcludedFamilyIdSet(args.supabase, args.organizationId),
+  const hasta = todaySantiago();
+  const monthKeys = monthKeysInRange(HISTORICO_DESDE, hasta);
+
+  const excluded = await fetchExcludedFamilyIdSet(
+    args.supabase,
+    args.organizationId,
+  );
+
+  const [incomeRes, expenseRes, ventasAlineadas] = await Promise.all([
     fetchIncomeRowsPaged({
       supabase: args.supabase,
       organizationId: args.organizationId,
       desde: HISTORICO_DESDE,
-      hasta: HISTORICO_HASTA,
+      hasta,
       sucursal,
     }),
     fetchExpenseRowsPaged({
       supabase: args.supabase,
       organizationId: args.organizationId,
       desde: HISTORICO_DESDE,
-      hasta: HISTORICO_HASTA,
+      hasta,
       sucursal,
+    }),
+    loadVentasAlineadasConModulo({
+      supabase: args.supabase,
+      organizationId: args.organizationId,
+      desde: HISTORICO_DESDE,
+      hasta,
+      sucursal,
+      excludedFamilyIds: excluded,
+      monthKeys,
     }),
   ]);
 
@@ -127,26 +158,14 @@ export async function loadAnalyticsMonthly(args: {
     byMonth.set(periodo, cur);
   };
 
-  const emptySuc = (): Record<SucursalResumenCanonico, number> => ({
-    Rg: 0,
-    Happy: 0,
-    Eventos: 0,
-  });
-  const ventasSuc = new Map<string, Record<SucursalResumenCanonico, number>>();
-  const gastosSuc = new Map<string, Record<SucursalResumenCanonico, number>>();
-  const mixStore = new Map<string, Map<string, number>>();
-  const famStore = new Map<string, Map<string, number>>();
-
+  // Balance / resultado operativo: ingresos filtrados (efectivo Fudo) + egresos.
   for (const r of incomes) {
     const periodo = periodoFromDate(r.date);
-    const amt = Number(r.amount) || 0;
-    addMonth(periodo, "ingresos", amt);
-    const suc = sucursalResumenCanonica(r.origen_cuenta);
-    const cur = ventasSuc.get(periodo) ?? emptySuc();
-    cur[suc] += amt;
-    ventasSuc.set(periodo, cur);
-    bumpNamed(mixStore, periodo, normalizeFormaPago(r.payment_method), amt);
+    addMonth(periodo, "ingresos", Number(r.amount) || 0);
   }
+
+  const gastosSuc = new Map<string, Record<SucursalResumenCanonico, number>>();
+  const famStore = new Map<string, Map<string, number>>();
 
   for (const raw of expenses) {
     const r = raw as {
@@ -170,6 +189,24 @@ export async function loadAnalyticsMonthly(args: {
     bumpNamed(famStore, periodo, familia, amt);
   }
 
+  // Ventas + mix: misma base que Resumen (todos los medios Fudo/Excel).
+  const ventasSuc = new Map<string, Record<SucursalResumenCanonico, number>>();
+  const mixStore = new Map<string, Map<string, number>>();
+  const filasVentas = [
+    ...ventasAlineadas.filasFijas,
+    ...ventasAlineadas.filasEventos,
+  ];
+  for (const r of filasVentas) {
+    const periodo = periodoFromDate(r.date);
+    const amt = Number(r.amount) || 0;
+    if (!periodo || !amt) continue;
+    const suc = sucursalResumenCanonica(r.origen_cuenta);
+    const cur = ventasSuc.get(periodo) ?? emptySuc();
+    cur[suc] += amt;
+    ventasSuc.set(periodo, cur);
+    bumpNamed(mixStore, periodo, normalizeFormaPago(r.payment_method), amt);
+  }
+
   const monthly = [...byMonth.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([periodo, v]) => ({
@@ -179,25 +216,18 @@ export async function loadAnalyticsMonthly(args: {
       neto: v.ingresos - v.gastos,
     }));
 
-  const toSucursalPoints = (
-    map: Map<string, Record<SucursalResumenCanonico, number>>,
-  ): SucursalMonthPoint[] =>
-    [...map.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([periodo, v]) => ({ periodo, ...v }));
-
-  const ventasPorSucursal = toSucursalPoints(ventasSuc);
-  const gastosPorSucursal = toSucursalPoints(gastosSuc);
-
   const years = [
-    ...new Set(monthly.map((m) => m.periodo.slice(0, 4)).filter(Boolean)),
+    ...new Set([
+      ...monthly.map((m) => m.periodo.slice(0, 4)),
+      ...[...ventasSuc.keys()].map((p) => p.slice(0, 4)),
+    ].filter(Boolean)),
   ].sort();
 
   return {
     monthly,
     years,
-    ventasPorSucursal,
-    gastosPorSucursal,
+    ventasPorSucursal: toSucursalPoints(ventasSuc),
+    gastosPorSucursal: toSucursalPoints(gastosSuc),
     mixPorMes: namedByYear(mixStore),
     familiasPorMes: namedByYear(famStore),
   };

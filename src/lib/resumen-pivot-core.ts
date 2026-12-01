@@ -416,7 +416,8 @@ function prepararFilasVentas(
  * Si hay sync Fudo para un mes, no se vuelve a sumar el Excel de ese mes.
  * Nunca incluye bancos.
  */
-async function loadVentasAlineadasConModulo(args: {
+/** Ventas Fudo/Excel alineadas (todos los medios). Usado por Resumen y Análisis. */
+export async function loadVentasAlineadasConModulo(args: {
   supabase: SupabaseClient;
   organizationId: string;
   desde: string;
