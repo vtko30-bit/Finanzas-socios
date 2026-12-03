@@ -94,6 +94,9 @@ export default function MovimientosExcluidosPage() {
   const [mgmtMsg, setMgmtMsg] = useState("");
   const [savingFamilyId, setSavingFamilyId] = useState<string | null>(null);
   const [selectedLine, setSelectedLine] = useState<SelectedLine | null>(null);
+  const [selectedGastoIds, setSelectedGastoIds] = useState<Set<string>>(new Set());
+  const [selectedVentaIds, setSelectedVentaIds] = useState<Set<string>>(new Set());
+  const [bulkEdit, setBulkEdit] = useState<{ kind: "gasto" | "venta"; ids: string[] } | null>(null);
   const [editLineModalOpen, setEditLineModalOpen] = useState(false);
   const [catalogoFamilias, setCatalogoFamilias] = useState<CatalogFamily[]>([]);
   const [editLineFilter, setEditLineFilter] = useState("");
@@ -115,6 +118,7 @@ export default function MovimientosExcluidosPage() {
         if (!res.ok) throw new Error(data.error || "Error al cargar egresos");
         const raw = (data.rows ?? []) as GastoExclRow[];
         setGastos(raw);
+        setSelectedGastoIds((prev) => new Set([...prev].filter((id) => raw.some((r) => r.id === id))));
         setSelectedLine((prev) =>
           prev && prev.kind === "gasto" && raw.some((r) => r.id === prev.id) ? prev : null,
         );
@@ -124,6 +128,7 @@ export default function MovimientosExcluidosPage() {
         if (!res.ok) throw new Error(data.error || "Error al cargar ingresos");
         const raw = (data.rows ?? []) as VentaExclRow[];
         setVentas(raw);
+        setSelectedVentaIds((prev) => new Set([...prev].filter((id) => raw.some((r) => r.id === id))));
         setSelectedLine((prev) =>
           prev && prev.kind === "venta" && raw.some((r) => r.id === prev.id) ? prev : null,
         );
@@ -320,8 +325,12 @@ export default function MovimientosExcluidosPage() {
     setStatus("");
   };
 
-  const abrirModalEditarLinea = async () => {
-    if (!selectedLine || !canWrite) return;
+  const abrirEditorCategoria = async (
+    target: { kind: "gasto" | "venta"; ids: string[] } | null,
+  ) => {
+    if (!canWrite) return;
+    if (target ? target.ids.length === 0 : !selectedLine) return;
+    setBulkEdit(target);
     setEditLineModalOpen(true);
     setEditLineFilter("");
     setStatus("");
@@ -331,19 +340,34 @@ export default function MovimientosExcluidosPage() {
       if (!res.ok) {
         setStatus(data.error || "No se pudo cargar el catálogo");
         setEditLineModalOpen(false);
+        setBulkEdit(null);
         return;
       }
       setCatalogoFamilias(data.families ?? []);
     } catch {
       setStatus("Error de red al cargar categorías");
       setEditLineModalOpen(false);
+      setBulkEdit(null);
     }
+  };
+
+  const abrirModalEditarLinea = () => {
+    void abrirEditorCategoria(null);
+  };
+
+  const abrirModalEditarSeleccion = () => {
+    const ids = tab === "gastos" ? [...selectedGastoIds] : [...selectedVentaIds];
+    void abrirEditorCategoria({
+      kind: tab === "gastos" ? "gasto" : "venta",
+      ids,
+    });
   };
 
   const cerrarModalEditarLinea = useCallback(() => {
     setEditLineModalOpen(false);
     setEditLineFilter("");
     setSavingConceptId(null);
+    setBulkEdit(null);
   }, []);
 
   useEffect(() => {
@@ -356,29 +380,44 @@ export default function MovimientosExcluidosPage() {
   }, [editLineModalOpen, cerrarModalEditarLinea]);
 
   const aplicarConceptoALinea = async (conceptId: string) => {
-    if (!selectedLine) return;
-    const endpoint =
-      selectedLine.kind === "gasto"
-        ? `/api/gastos/${selectedLine.id}`
-        : `/api/ventas/${selectedLine.id}`;
+    const kind = bulkEdit?.kind ?? selectedLine?.kind;
+    const ids = bulkEdit?.ids ?? (selectedLine ? [selectedLine.id] : []);
+    if (!kind || ids.length === 0) return;
     setSavingConceptId(conceptId);
     setStatus("");
+    let ok = 0;
+    let lastError = "";
     try {
-      const res = await fetch(endpoint, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ concept_id: conceptId }),
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setStatus(data.error || "No se pudo actualizar la categoría");
+      for (const id of ids) {
+        const endpoint = kind === "gasto" ? `/api/gastos/${id}` : `/api/ventas/${id}`;
+        const res = await fetch(endpoint, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ concept_id: conceptId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          lastError = data.error || "No se pudo actualizar la categoría";
+          continue;
+        }
+        ok += 1;
+      }
+      if (ok === 0) {
+        setStatus(lastError || "No se pudo actualizar la categoría");
         return;
       }
-      setStatus("Categoría actualizada.");
+      if (kind === "gasto") setSelectedGastoIds(new Set());
+      else setSelectedVentaIds(new Set());
+      setSelectedLine(null);
+      setStatus(
+        ids.length > 1
+          ? `Categoría actualizada en ${ok} de ${ids.length} movimientos.`
+          : "Categoría actualizada.",
+      );
       cerrarModalEditarLinea();
       await cargar(tab);
     } catch {
-      setStatus("Error de red al actualizar la línea");
+      setStatus("Error de red al actualizar");
     } finally {
       setSavingConceptId(null);
     }
@@ -495,6 +534,41 @@ export default function MovimientosExcluidosPage() {
     }
     setVentaSortKey(key);
     setVentaSortDir(key === "monto" ? "desc" : "asc");
+  };
+
+  const checkedIds = tab === "gastos" ? selectedGastoIds : selectedVentaIds;
+  const visibleIds =
+    tab === "gastos" ? gastosDisplay.map((r) => r.id) : ventasDisplay.map((r) => r.id);
+  const allVisibleChecked =
+    visibleIds.length > 0 && visibleIds.every((id) => checkedIds.has(id));
+
+  const toggleChecked = (id: string, checked: boolean) => {
+    const apply = (prev: Set<string>) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    };
+    if (tab === "gastos") setSelectedGastoIds(apply);
+    else setSelectedVentaIds(apply);
+  };
+
+  const toggleAllVisible = (checked: boolean) => {
+    const apply = (prev: Set<string>) => {
+      const next = new Set(prev);
+      for (const id of visibleIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    };
+    if (tab === "gastos") setSelectedGastoIds(apply);
+    else setSelectedVentaIds(apply);
+  };
+
+  const clearChecked = () => {
+    if (tab === "gastos") setSelectedGastoIds(new Set());
+    else setSelectedVentaIds(new Set());
   };
 
   return (
@@ -656,6 +730,38 @@ export default function MovimientosExcluidosPage() {
             />
           </div>
 
+          {checkedIds.size > 0 ? (
+            <section className="rounded-lg border border-[#d45500] bg-[#fbe7d8] px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-medium text-[#7c2d12]">
+                  {checkedIds.size} movimiento(s) seleccionado(s)
+                </div>
+                {!capsLoading && canWrite ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      className="rounded-md bg-[#e85e00] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#d45500]"
+                      onClick={() => abrirModalEditarSeleccion()}
+                    >
+                      Editar seleccionados ({checkedIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-md border border-[#d45500] bg-white px-3 py-1.5 text-sm text-[#9a3f00] hover:bg-[#f6d7bf]"
+                      onClick={clearChecked}
+                    >
+                      Limpiar
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-xs text-[#9a3f00]">
+                    Solo el administrador puede editar.
+                  </span>
+                )}
+              </div>
+            </section>
+          ) : null}
+
           {selectedLine ? (
             <section className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -667,7 +773,7 @@ export default function MovimientosExcluidosPage() {
                   <button
                     type="button"
                     className="rounded-md border border-amber-600 bg-white px-3 py-1.5 text-sm font-medium text-amber-900 hover:bg-amber-100"
-                    onClick={() => void abrirModalEditarLinea()}
+                    onClick={() => abrirModalEditarLinea()}
                   >
                     Editar categoría de esta línea
                   </button>
@@ -685,6 +791,16 @@ export default function MovimientosExcluidosPage() {
               <table className="w-full min-w-[720px] border-collapse text-xs">
                 <thead>
                   <tr className="ui-table-header text-left text-xs font-medium text-white">
+                    <th className="w-10 px-3 py-2">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleChecked}
+                        disabled={!canWrite || visibleIds.length === 0}
+                        onChange={(e) => toggleAllVisible(e.target.checked)}
+                        aria-label="Seleccionar todos los egresos visibles"
+                        className="h-4 w-4 accent-[#e85e00]"
+                      />
+                    </th>
                     <th className="px-3 py-2">
                       <button type="button" onClick={() => toggleGastoSort("fecha")}>
                         Fecha<SortArrow active={gastoSortKey === "fecha"} dir={gastoSortDir} />
@@ -721,7 +837,7 @@ export default function MovimientosExcluidosPage() {
                   {gastosDisplay.length === 0 && !loading ? (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={7}
                         className="px-4 py-8 text-center text-slate-500"
                       >
                         No hay egresos excluidos. Configura familias excluidas arriba (requiere
@@ -748,6 +864,20 @@ export default function MovimientosExcluidosPage() {
                         tabIndex={0}
                         aria-label={`Seleccionar egreso del ${r.fecha}`}
                       >
+                        <td
+                          className="px-3 py-2"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedGastoIds.has(r.id)}
+                            disabled={!canWrite}
+                            onChange={(e) => toggleChecked(r.id, e.target.checked)}
+                            aria-label={`Marcar egreso del ${r.fecha}`}
+                            className="h-4 w-4 accent-[#e85e00]"
+                          />
+                        </td>
                         <td className="px-3 py-2 text-slate-800">{r.fecha}</td>
                         <td className="px-3 py-2 text-slate-800">
                           {(r.familia ?? "").trim() || "—"}
@@ -773,6 +903,16 @@ export default function MovimientosExcluidosPage() {
               <table className="w-full min-w-[640px] border-collapse text-xs">
                 <thead>
                   <tr className="ui-table-header text-left text-xs font-medium text-white">
+                    <th className="w-10 px-3 py-2">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleChecked}
+                        disabled={!canWrite || visibleIds.length === 0}
+                        onChange={(e) => toggleAllVisible(e.target.checked)}
+                        aria-label="Seleccionar todos los ingresos visibles"
+                        className="h-4 w-4 accent-[#e85e00]"
+                      />
+                    </th>
                     <th className="px-3 py-2">
                       <button type="button" onClick={() => toggleVentaSort("fecha")}>
                         Fecha<SortArrow active={ventaSortKey === "fecha"} dir={ventaSortDir} />
@@ -814,7 +954,7 @@ export default function MovimientosExcluidosPage() {
                   {ventasDisplay.length === 0 && !loading ? (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={8}
                         className="px-4 py-8 text-center text-slate-500"
                       >
                         No hay ingresos excluidos.
@@ -840,6 +980,20 @@ export default function MovimientosExcluidosPage() {
                         tabIndex={0}
                         aria-label={`Seleccionar ingreso del ${r.fecha}`}
                       >
+                        <td
+                          className="px-3 py-2"
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedVentaIds.has(r.id)}
+                            disabled={!canWrite}
+                            onChange={(e) => toggleChecked(r.id, e.target.checked)}
+                            aria-label={`Marcar ingreso del ${r.fecha}`}
+                            className="h-4 w-4 accent-[#e85e00]"
+                          />
+                        </td>
                         <td className="px-3 py-2 text-slate-800">{r.fecha}</td>
                         <td className="px-3 py-2 text-slate-800">
                           {(r.familia ?? "").trim() || "—"}
@@ -945,7 +1099,7 @@ export default function MovimientosExcluidosPage() {
         </div>
       ) : null}
 
-      {editLineModalOpen && selectedLine ? (
+      {editLineModalOpen && (selectedLine || bulkEdit) ? (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-4 sm:items-center"
           role="dialog"
@@ -958,11 +1112,14 @@ export default function MovimientosExcluidosPage() {
           <div className="flex max-h-[min(85vh,32rem)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="border-b border-slate-200 px-4 py-3">
               <h2 id="editar-linea-titulo" className="text-base font-semibold text-slate-900">
-                Editar categoría de línea excluida
+                {bulkEdit && bulkEdit.ids.length > 1
+                  ? `Editar categoría de ${bulkEdit.ids.length} movimientos`
+                  : "Editar categoría de línea excluida"}
               </h2>
               <p className="mt-1 text-xs text-slate-600">
-                Selecciona una categoría. Si la nueva familia no está excluida, la línea dejará de
-                aparecer aquí.
+                {bulkEdit && bulkEdit.ids.length > 1
+                  ? "La categoría elegida se aplica a todos los movimientos marcados. Si la nueva familia no está excluida, dejarán de aparecer aquí."
+                  : "Selecciona una categoría. Si la nueva familia no está excluida, la línea dejará de aparecer aquí."}
               </p>
               <label className="mt-2 block text-xs text-slate-600">
                 Buscar categoría o familia
