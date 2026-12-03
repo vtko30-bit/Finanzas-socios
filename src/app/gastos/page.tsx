@@ -13,6 +13,7 @@ import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import { useOrgCapabilities } from "@/components/org-capabilities-provider";
 import { GastosCargasPanel } from "@/components/gastos/gastos-cargas-panel";
+import { GastoComprobantes } from "@/components/gastos/gasto-comprobantes";
 import { GastoFacturaLinkModal } from "@/components/gastos/gasto-factura-link-modal";
 import { GastoRecurrenteModal } from "@/components/gastos/gasto-recurrente-modal";
 import { MonthField } from "@/components/ui/month-field";
@@ -2839,6 +2840,13 @@ function GastosPageContent() {
                 </dd>
               </div>
             </dl>
+            <GastoComprobantes
+              gastoId={detailRow.id}
+              fecha={detailRow.fecha}
+              nombreDestino={detailRow.nombreDestino}
+              descripcion={detailRow.descripcion}
+              canWrite={canWrite}
+            />
             <div className="mt-4 space-y-2">
               {canWrite ? (
                 <div className="grid grid-cols-2 gap-1.5">
